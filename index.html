@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Ghibli Air Strings – Easy Mode (Camera Fix)</title>
+<style>
+  :root{--bg:#0b1020;--ink:#e9f0ff;--muted:#9fb0d0;--glow:#a7d0ff55;--card:rgba(255,255,255,.06);--stroke:rgba(255,255,255,.14)}
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0;background:radial-gradient(1200px 800px at 20% -10%,#0f1730,#0b1020);color:var(--ink);font-family:ui-sans-serif,system-ui,Segoe UI,Roboto,Helvetica,Arial}
+  .wrap{display:grid;grid-template-columns:1fr 320px;gap:12px;min-height:100%;padding:12px}
+  @media(max-width:980px){.wrap{grid-template-columns:1fr}.panel{order:2}}
+  canvas{width:100%;height:100%;display:block;border-radius:16px;box-shadow:0 10px 40px rgba(0,0,0,.45);background:linear-gradient(#0b1020,#0a1422)}
+  .panel{display:flex;flex-direction:column;gap:12px}
+  .card{background:var(--card);border:1px solid var(--stroke);border-radius:14px;padding:12px}
+  .row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .title{font-weight:700;letter-spacing:.2px}
+  button{all:unset;cursor:pointer;padding:10px 12px;border-radius:10px;background:#0f1a35;border:1px solid var(--stroke)}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  label{font-size:12px;color:var(--muted)}
+  input[type="range"],select{width:100%}
+  .kbd{font-family:ui-monospace,Consolas,monospace;background:#0d162c;border:1px solid var(--stroke);padding:1px 6px;border-radius:6px}
+  #status{font-size:12px;color:#ffd3d3;margin-top:8px;line-height:1.3}
+  video#cam{position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;pointer-events:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <canvas id="view"></canvas>
+  <aside class="panel">
+    <div class="card">
+      <div class="row"><div class="title">Ghibli Air Strings</div><span class="kbd">Easy Mode</span></div>
+      <div style="font-size:12px;color:var(--muted);margin-top:6px">
+        1) <b>Enable Camera + Audio</b> düğmesine tıkla (tek tıkta her ikisini açıyoruz).<br/>
+        2) Parmağını kaydır: en yakın tel çalar. Hız = ses yüksekliği.
+      </div>
+      <div class="row" style="margin-top:10px">
+        <button id="btnStart">Enable Camera + Audio</button>
+        <button id="btnDebug">Debug: Kapalı</button>
+      </div>
+      <div id="status"></div>
+    </div>
+    <div class="card">
+      <div class="row"><div>Tel sayısı</div><span id="sCountV">8</span></div>
+      <input id="sCount" type="range" min="4" max="14" value="8"/>
+      <div class="row"><div>Duyarlılık (px)</div><span id="sensV">10</span></div>
+      <input id="sens" type="range" min="3" max="30" value="10"/>
+      <div class="row"><div>Tel aralığı</div><span id="spreadV">0.8</span></div>
+      <input id="spread" type="range" min="0.4" max="1.2" step="0.01" value="0.8"/>
+      <div class="row"><div>Reverb</div><span id="revV">0.35</span></div>
+      <input id="rev" type="range" min="0" max="0.85" step="0.01" value="0.35"/>
+      <div class="row"><div>Arka pad</div>
+        <label><input id="padOn" type="checkbox"/> açık</label>
+      </div>
+    </div>
+    <div class="card" style="font-size:12px;color:var(--muted)">
+      <b>Not:</b> Kamera yalnızca <b>güvenli origin</b> (https:// veya localhost) altında çalışır. Eğer dosyayı bilgisayardan çift tıklayıp <code>file://</code> ile açtıysan, kamera engellenir. Çözüm: bir mini sunucu veya GitHub Pages/Netlify/Vercel gibi HTTPS kullan.
+    </div>
+  </aside>
+</div>
+
+<video id="cam" playsinline muted autoplay></video>
+
+<!-- Tone.js -->
+<script src="https://unpkg.com/tone@14.8.49/build/Tone.js"></script>
+<!-- MediaPipe Hands -->
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+
+<script>
+// ===== State & UI =====
+const cv = document.getElementById('view');
+const ctx = cv.getContext('2d');
+const video = document.getElementById('cam');
+const statusEl = document.getElementById('status');
+
+let W=0,H=0; function resize(){ const r = window.devicePixelRatio||1; const w=cv.clientWidth, h=cv.clientHeight; cv.width=w*r; cv.height=h*r; W=cv.width; H=cv.height; ctx.setTransform(r,0,0,r,0,0);} window.addEventListener('resize',resize);
+
+// UI
+const sCount = document.getElementById('sCount'); const sCountV = document.getElementById('sCountV');
+const sens   = document.getElementById('sens');   const sensV   = document.getElementById('sensV');
+const spread = document.getElementById('spread'); const spreadV = document.getElementById('spreadV');
+const rev    = document.getElementById('rev');    const revV    = document.getElementById('revV');
+const padOn  = document.getElementById('padOn');
+[sCount,sens,spread,rev].forEach(el=>el.addEventListener('input',()=>{ sCountV.textContent=sCount.value; sensV.textContent=sens.value; spreadV.textContent=spread.value; revV.textContent=rev.value; }));
+
+let DEBUG=false; document.getElementById('btnDebug').onclick=()=>{ DEBUG=!DEBUG; document.getElementById('btnDebug').textContent = 'Debug: '+(DEBUG?'Açık':'Kapalı'); };
+
+// ===== Music setup =====
+let started=false;
+let synth, reverbFx, pad;
+async function startAudio(){
+  await Tone.start();
+  reverbFx = new Tone.Reverb({decay:4, wet:parseFloat(rev.value)}).toDestination();
+  const filter = new Tone.Filter(1500,'lowpass').connect(reverbFx);
+  synth = new Tone.PolySynth(Tone.Synth,{
+    oscillator:{type:'triangle'},
+    envelope:{attack:0.01, decay:0.2, sustain:0.2, release:0.8}
+  }).connect(filter);
+  pad = new Tone.Synth({oscillator:{type:'sine'}, envelope:{attack:2,decay:3,sustain:0.5,release:5}}).connect(reverbFx);
+  started=true;
+}
+
+// ===== Camera setup (user gesture) =====
+async function startCamera(){
+  if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
+    throw new Error('Tarayıcın getUserMedia desteklemiyor.');
+  }
+  const constraints = { video: { facingMode: 'user', width: {ideal: 1280}, height: {ideal: 720} }, audio: false };
+  const stream = await navigator.mediaDevices.getUserMedia(constraints);
+  video.srcObject = stream;
+  await video.play();
+}
+
+// ===== MediaPipe Hands =====
+const hands = new Hands({ locateFile: (f)=>`https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}` });
+hands.setOptions({ maxNumHands:2, modelComplexity:1, minDetectionConfidence:0.6, minTrackingConfidence:0.6 });
+hands.onResults(onHands);
+
+let camController = null;
+function startMediapipeCamera(){
+  camController = new Camera(video, {
+    onFrame: async()=>{ await hands.send({image: video}); },
+    width: 1280, height: 720
+  });
+  camController.start();
+}
+
+document.getElementById('btnStart').onclick = async () => {
+  statusEl.textContent = '';
+  try {
+    // show secure context info
+    if(!window.isSecureContext){
+      statusEl.innerHTML = 'Uyarı: Bu sayfa <b>güvenli değil</b> (https:// değil). iOS/Safari kamerayı engelleyebilir. Dosyayı bir HTTPS altında açmayı deneyin.';
+    }
+    await startAudio();
+    await startCamera();
+    startMediapipeCamera();
+    document.getElementById('btnStart').disabled = true;
+    document.getElementById('btnStart').textContent = 'Ready 🎶';
+  } catch(err){
+    console.error(err);
+    statusEl.textContent = 'Kamera/Audiosu başlatılamadı: ' + (err.message || err);
+  }
+};
+
+// ===== Music mapping =====
+const scale = [62,64,66,69,71,74]; // D maj pentatonic
+function midiToFreq(m){ return 440 * Math.pow(2,(m-69)/12); }
+function stringX(i,n){ const m=parseFloat(spread.value); const left=(1-m)*0.5*W; const right=W-left; return left + (i+0.5)*(right-left)/n; }
+
+const cooldown = new Map();
+const lastPos  = new Map();
+function canTrigger(i,now){ const t=cooldown.get(i)||0; return now-t>120; }
+function markTrigger(i,now){ cooldown.set(i,now); }
+
+function considerTrigger(x,y,vx,vy){ if(!started||!synth) return; const n=parseInt(sCount.value);
+  let nearest=-1; let best=1e9; for(let i=0;i<n;i++){ const sx=stringX(i,n); const d=Math.abs(x-sx); if(d<best){best=d; nearest=i;} }
+  const distThresh = parseFloat(sens.value) * (W/900);
+  const vel = Math.hypot(vx,vy);
+  if(best<distThresh && vel>20){
+    const now=performance.now(); if(!canTrigger(nearest,now)) return;
+    markTrigger(nearest,now);
+    const note = scale[nearest % scale.length] + 12*Math.floor(nearest/scale.length);
+    const freq = midiToFreq(note);
+    const velGain = Math.min(1, vel/600);
+    synth.triggerAttackRelease(freq, 0.15, undefined, 0.4 + 0.6*velGain);
+  }
+}
+
+// ===== Draw & Hands callback =====
+function onHands(res){ draw(res); if(!res.multiHandLandmarks) return; const now=performance.now();
+  for(const lm of res.multiHandLandmarks){
+    const pts=[lm[8], lm[12]];
+    for(const p of pts){ const x=p.x*W, y=p.y*H; const id = p === lm[8] ? 'i' : 'm';
+      const prev = lastPos.get(id) || {x, y, t:now}; const dt=Math.max(1, now - prev.t); const vx=(x-prev.x)*1000/dt, vy=(y-prev.y)*1000/dt;
+      considerTrigger(x,y,vx,vy);
+      lastPos.set(id,{x,y,t:now});
+    }
+  }
+}
+
+function draw(res){ resize(); ctx.clearRect(0,0,W,H);
+  const n=parseInt(sCount.value);
+  for(let i=0;i<n;i++){
+    const x=stringX(i,n); ctx.save(); ctx.strokeStyle='rgba(200,230,255,0.25)'; ctx.lineWidth=3; ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,H); ctx.stroke();
+    const grad=ctx.createLinearGradient(x-8,0,x+8,0); grad.addColorStop(0,'rgba(130,180,255,0)'); grad.addColorStop(0.5,'rgba(150,210,255,0.35)'); grad.addColorStop(1,'rgba(130,180,255,0)');
+    ctx.fillStyle=grad; ctx.fillRect(x-8,0,16,H); ctx.restore();
+  }
+  const t = performance.now()*0.001; for(let i=0;i<20;i++){ const px=(i*73.3%1)*W; const py=((i*91.7+t*0.03)%1)*H; ctx.fillStyle='rgba(255,255,255,0.06)'; ctx.beginPath(); ctx.arc(px,py,2,0,Math.PI*2); ctx.fill(); }
+  if(DEBUG && res && res.multiHandLandmarks){ for(const lm of res.multiHandLandmarks){ for(const j of [8,12]){ const p=lm[j]; const x=p.x*W, y=p.y*H; ctx.fillStyle='#fff'; ctx.beginPath(); ctx.arc(x,y,6,0,Math.PI*2); ctx.fill(); } } }
+}
+</script>
+</body>
+</html>
